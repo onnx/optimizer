@@ -149,6 +149,15 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       return false;
     }
 
+    // Ceil mode skips windows starting in implicit trailing padding. The same
+    // windows are valid when the trailing padding is part of the input tensor.
+    const bool ceil_mode =
+        GetValueFromAttrWithDefault(pool, Symbol("ceil_mode"), int64_t{0}) != 0;
+    if (ceil_mode && std::any_of(pads.begin() + pads_size / 2, pads.end(),
+                                 [](int64_t value) { return value > 0; })) {
+      return false;
+    }
+
     // The fused AveragePool must count the zeros added by Pad, which are real
     // data, so the pass sets count_include_pad=1 below. If the pool already has
     // nonzero padding excluded from the divisor (count_include_pad=0, also the
