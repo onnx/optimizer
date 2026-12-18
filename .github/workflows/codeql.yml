@@ -53,11 +53,30 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # Use the system protobuf instead of building protobuf and abseil from source.
+      - name: Install protobuf
+        if: matrix.build-mode == 'manual'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libprotobuf-dev protobuf-compiler
+
+      - name: Configure C++ build
+        if: matrix.build-mode == 'manual'
+        run: cmake -GNinja -B build -S . -DONNX_OPT_USE_SYSTEM_PROTOBUF=ON
+
+      # Build the bundled onnx library before CodeQL starts tracing, so that only
+      # the optimizer's own sources are compiled, and extracted, in the traced build.
+      - name: Build dependencies
+        if: matrix.build-mode == 'manual'
+        run: cmake --build build --target onnx
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          # paths-ignore applies to the Python and Actions analyses. For C++,
+          # extraction is limited by what the traced build compiles.
           config: |
             queries:
               - uses: security-extended
@@ -66,13 +85,9 @@ jobs:
               - "build/**"
               - "third_party/**"
 
-      - name: Configure C++ build
+      - name: Build optimizer
         if: matrix.build-mode == 'manual'
-        run: cmake -GNinja -B build -S .
-
-      - name: Build C++
-        if: matrix.build-mode == 'manual'
-        run: cmake --build build --parallel 2
+        run: cmake --build build --target onnx_optimizer onnx_optimizer_c_api onnx_optimizer_exec
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
