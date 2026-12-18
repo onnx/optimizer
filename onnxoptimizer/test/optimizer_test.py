@@ -3758,7 +3758,7 @@ class TestOptimizer(unittest.TestCase):
                 initializer=initializers,
                 value_info=[helper.make_tensor_value_info("Y", tensor_type, (5, 3, 24, 24))],
             )
-            optimized_model = self._optimized(graph, ["fuse_bn_into_conv"])  # noqa
+            self._optimized(graph, ["fuse_bn_into_conv"])
 
     def test_fuse_bn_into_conv_transpose_simple(self):  # type: () -> None
         for tensor_type, np_type in [(TensorProto.FLOAT, np.float32)]:
@@ -4953,6 +4953,28 @@ class TestOptimizer(unittest.TestCase):
 
         assert len(optimized_model.graph.node) == 3
         assert optimized_model.graph.node[0].op_type == "Split"
+
+    def test_eliminate_nop_with_unit_half_precision(self):  # type: () -> None
+        for tensor_type in [TensorProto.FLOAT16, TensorProto.BFLOAT16]:
+            one = helper.make_tensor("one", tensor_type, [2], [1.0, 1.0])
+            mul = helper.make_node("Mul", ["X", "one"], ["X1"])
+            relu = helper.make_node("Relu", ["X1"], ["Y"])
+            graph = helper.make_graph(
+                [mul, relu],
+                "test",
+                [helper.make_tensor_value_info("X", tensor_type, [3, 2])],
+                [helper.make_tensor_value_info("Y", tensor_type, [3, 2])],
+                [one],
+            )
+            optimized_model = self._optimized(
+                graph,
+                ["eliminate_nop_with_unit", "eliminate_deadend"],
+                compare_result=False,
+            )
+
+            assert len(optimized_model.graph.node) == 1, tensor_type
+            assert optimized_model.graph.node[0].op_type == "Relu"
+            assert optimized_model.graph.node[0].input[0] == "X"
 
     def test_eliminate_nop_with_unit(self):  # type: () -> None
         X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [3, 2])

@@ -55,10 +55,10 @@ struct FuseConsecutiveUnsqueezes final : public PredicateBasedPass {
     std::sort(axes.begin(), axes.end());
 
     std::vector<int64_t> fused_axes;
-    for (auto& n : axes_of_prev) {
-      for (const auto& m : axes) {
-        if (m <= n) {
-          n++;
+    for (auto& prev_axis : axes_of_prev) {
+      for (const auto& axis : axes) {
+        if (axis <= prev_axis) {
+          prev_axis++;
         }
       }
     }
