@@ -75,8 +75,8 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-          # paths-ignore applies to the Python and Actions analyses. For C++,
-          # extraction is limited by what the traced build compiles.
+          # paths-ignore applies to the Python and Actions analyses. For C++, it
+          # does not filter results, so the "Filter results" step below removes them.
           config: |
             queries:
               - uses: security-extended
@@ -92,4 +92,24 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
+          category: "/language:${{ matrix.language }}"
+          upload: failure-only
+          output: sarif-results
+
+      # Drop results located in the onnx submodule or in generated files under
+      # build/, which this repository does not maintain. The C++ analysis reports
+      # them because the optimizer includes their headers.
+      - name: Filter results
+        run: |
+          for f in sarif-results/*.sarif; do
+            jq '.runs |= map(.results |= map(select(
+                  [.locations[]?.physicalLocation.artifactLocation.uri // ""]
+                  | all(test("^(third_party|build)/") | not))))' "$f" > "$f.tmp"
+            mv "$f.tmp" "$f"
+          done
+
+      - name: Upload results
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: sarif-results
           category: "/language:${{ matrix.language }}"
