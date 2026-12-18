@@ -1,0 +1,95 @@
+# Copyright (c) ONNX Project Contributors
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: CodeQL
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  pull_request:
+    branches: ["main"]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  schedule:
+    - cron: "33 6 * * 5"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: c-cpp
+            build-mode: manual
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # Use the system protobuf instead of building protobuf and abseil from source.
+      - name: Install protobuf
+        if: matrix.build-mode == 'manual'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libprotobuf-dev protobuf-compiler
+
+      - name: Configure C++ build
+        if: matrix.build-mode == 'manual'
+        run: cmake -GNinja -B build -S . -DONNX_OPT_USE_SYSTEM_PROTOBUF=ON
+
+      # Build the bundled onnx library before CodeQL starts tracing, so that only
+      # the optimizer's own sources are compiled, and extracted, in the traced build.
+      - name: Build dependencies
+        if: matrix.build-mode == 'manual'
+        run: cmake --build build --target onnx
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # paths-ignore applies to the Python and Actions analyses. For C++,
+          # extraction is limited by what the traced build compiles.
+          config: |
+            queries:
+              - uses: security-extended
+              - uses: security-and-quality
+            paths-ignore:
+              - "build/**"
+              - "third_party/**"
+
+      - name: Build optimizer
+        if: matrix.build-mode == 'manual'
+        run: cmake --build build --target onnx_optimizer onnx_optimizer_c_api onnx_optimizer_exec
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: "/language:${{ matrix.language }}"
