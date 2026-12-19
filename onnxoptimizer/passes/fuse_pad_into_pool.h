@@ -133,11 +133,14 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       }
     }
 
-    // check if some values in 'pads' prevents us from fusing it into 'Conv'
+    // check if some values in 'pads' prevent us from fusing it into the pool
     // node
+    if (pads.size() < 4 || pads.size() % 2 != 0) {
+      return false;
+    }
     int pads_size = static_cast<int>(pads.size());
 
-    // check if padding is applied only on feature dims
+    // check if padding is applied only on spatial dims
     if (pads[0] != 0 || pads[1] != 0 || pads[pads_size / 2] != 0 ||
         pads[pads_size / 2 + 1] != 0) {
       return false;
@@ -183,35 +186,44 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       }
     }
 
-    int pool_pads_size = pads_size - 4;
-    std::vector<int64_t> pool_pads(pool_pads_size, 0);
-    // Fuse into existing padding, if available
-    if (pool->hasAttribute(kpads)) {
-      pool_pads = pool->is(kpads);
-      if (static_cast<int>(pool_pads.size()) != pool_pads_size) {
-        return false;
-      }
-    }
-
-    for (int i = 2, j = 0; i < pads_size / 2; ++i, ++j) {
-      pool_pads[j] += pads[i];
-      pool_pads[pool_pads_size / 2 + j] += pads[pads_size / 2 + i];
-    }
-
-    // Pool padding must be smaller than the kernel on each side (ONNX Runtime
-    // rejects the model otherwise), so keep a Pad that would reach it separate.
+    // ONNX Runtime rejects a pool whose padding on any side is not smaller
+    // than the raw kernel dim (even with dilation). Keep the Pad separate when
+    // the existing pool pads plus the Pad widths would reach it on any side.
     if (!pool->hasAttribute(kkernel_shape)) {
       return false;
     }
     const auto& kernel_shape = pool->is(kkernel_shape);
-    if (static_cast<int>(kernel_shape.size()) != pool_pads_size / 2) {
+    const size_t spatial_rank = pads.size() / 2 - 2;
+    if (kernel_shape.size() != spatial_rank) {
       return false;
     }
-    for (int j = 0; j < pool_pads_size / 2; ++j) {
-      if (pool_pads[j] >= kernel_shape[j] ||
-          pool_pads[pool_pads_size / 2 + j] >= kernel_shape[j]) {
+    std::vector<int64_t> pool_pads(2 * spatial_rank, 0);
+    // Fuse into existing padding, if available
+    if (pool->hasAttribute(kpads)) {
+      pool_pads = pool->is(kpads);
+      if (pool_pads.size() != 2 * spatial_rank) {
         return false;
       }
+    }
+
+    for (size_t j = 0; j < spatial_rank; ++j) {
+      const int64_t kernel = kernel_shape[j];
+      if (kernel <= 0) {
+        return false;
+      }
+      const int64_t pad_begin = pads[2 + j];
+      const int64_t pad_end = pads[pads.size() / 2 + 2 + j];
+      int64_t& pool_begin = pool_pads[j];
+      int64_t& pool_end = pool_pads[spatial_rank + j];
+      // Pad widths are nonnegative (checked above) and kernel >= 1, so
+      // kernel - 1 - width cannot overflow, and the sums below stay < kernel.
+      if (pool_begin < 0 || pool_end < 0 ||
+          pool_begin > kernel - 1 - pad_begin ||
+          pool_end > kernel - 1 - pad_end) {
+        return false;
+      }
+      pool_begin += pad_begin;
+      pool_end += pad_end;
     }
 
     if (has_auto_pad) {
