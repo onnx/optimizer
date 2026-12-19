@@ -138,15 +138,16 @@ struct FusePadIntoPool final : public PredicateBasedPass {
     if (pads.size() < 4 || pads.size() % 2 != 0) {
       return false;
     }
-    int pads_size = static_cast<int>(pads.size());
+    // 'pads' holds the begin widths of every input dim, then the end widths.
+    const size_t rank = pads.size() / 2;
 
     // check if padding is applied only on spatial dims
-    if (pads[0] != 0 || pads[1] != 0 || pads[pads_size / 2] != 0 ||
-        pads[pads_size / 2 + 1] != 0) {
+    if (pads[0] != 0 || pads[1] != 0 || pads[rank] != 0 ||
+        pads[rank + 1] != 0) {
       return false;
     }
 
-    // check if padding is only positive
+    // check if padding is nonnegative
     if (std::any_of(pads.begin(), pads.end(),
                     [](int64_t local_value) { return local_value < 0; })) {
       return false;
@@ -156,7 +157,7 @@ struct FusePadIntoPool final : public PredicateBasedPass {
     // windows are valid when the trailing padding is part of the input tensor.
     const bool ceil_mode =
         GetValueFromAttrWithDefault(pool, Symbol("ceil_mode"), int64_t{0}) != 0;
-    if (ceil_mode && std::any_of(pads.begin() + pads_size / 2, pads.end(),
+    if (ceil_mode && std::any_of(pads.begin() + rank, pads.end(),
                                  [](int64_t value) { return value > 0; })) {
       return false;
     }
@@ -193,7 +194,7 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       return false;
     }
     const auto& kernel_shape = pool->is(kkernel_shape);
-    const size_t spatial_rank = pads.size() / 2 - 2;
+    const size_t spatial_rank = rank - 2;
     if (kernel_shape.size() != spatial_rank) {
       return false;
     }
@@ -212,7 +213,7 @@ struct FusePadIntoPool final : public PredicateBasedPass {
         return false;
       }
       const int64_t pad_begin = pads[2 + j];
-      const int64_t pad_end = pads[pads.size() / 2 + 2 + j];
+      const int64_t pad_end = pads[rank + 2 + j];
       int64_t& pool_begin = pool_pads[j];
       int64_t& pool_end = pool_pads[spatial_rank + j];
       // Pad widths are nonnegative (checked above) and kernel >= 1, so

@@ -2964,9 +2964,13 @@ class TestOptimizer(unittest.TestCase):
         )
 
     def _assert_pad_pool_unchanged(self, graph, optimized_model):
+        """Compare graph inputs/outputs (names, types, shapes), each node's domain,
+        op_type, wiring and attributes, and each initializer's dtype, dims and values."""
+
         def summary(g):
             nodes = [
                 (
+                    n.domain,
                     n.op_type,
                     list(n.input),
                     list(n.output),
@@ -2974,8 +2978,11 @@ class TestOptimizer(unittest.TestCase):
                 )
                 for n in g.node
             ]
-            inits = {t.name: numpy_helper.to_array(t).tolist() for t in g.initializer}
-            return nodes, inits
+            inits = {
+                t.name: (t.data_type, list(t.dims), numpy_helper.to_array(t).tolist())
+                for t in g.initializer
+            }
+            return list(g.input), list(g.output), nodes, inits
 
         assert summary(optimized_model.graph) == summary(graph)
 
@@ -3014,6 +3021,8 @@ class TestOptimizer(unittest.TestCase):
         )
 
     def test_fuse_pad_into_avgpool_pad_width_overflow_no_fuse(self):
+        """Structure-only: an INT64_MAX Pad width cannot run, so compare_result=False
+        skips the numerical comparison; this checks only that the graph is unchanged."""
         big = np.iinfo(np.int64).max
         self._assert_pad_pool_no_fuse(
             self._pad_pool_graph(
@@ -3040,11 +3049,13 @@ class TestOptimizer(unittest.TestCase):
         assert attrs["count_include_pad"] == 1
 
     def test_fuse_pad_into_avgpool_auto_pad_same_no_fuse(self):
+        # k=2, stride 1: the implicit pad totals 1, so SAME_UPPER pads the end and
+        # SAME_LOWER the start. The Pad (1 < k) would fuse under NOTSET or VALID.
         for auto_pad in ("SAME_UPPER", "SAME_LOWER"):
             with self.subTest(auto_pad=auto_pad):
                 self._assert_pad_pool_no_fuse(
                     self._pad_pool_graph(
-                        "AveragePool", [0, 0, 1, 0, 0, 0], 3, 5, auto_pad=auto_pad
+                        "AveragePool", [0, 0, 1, 0, 0, 0], 2, 5, auto_pad=auto_pad
                     )
                 )
 
@@ -3060,6 +3071,22 @@ class TestOptimizer(unittest.TestCase):
         attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
         assert "auto_pad" not in attrs
         assert attrs["pads"] == [2, 0]
+        assert attrs["count_include_pad"] == 1
+
+    def test_fuse_pad_into_avgpool_combined_pad_smaller_than_kernel(self):
+        graph = self._pad_pool_graph(
+            "AveragePool", [0, 0, 1, 0, 0, 1], 3, 6, pads=[1, 1], count_include_pad=1
+        )
+        optimized_model = self._optimized(
+            graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
+        )
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "AveragePool"
+        assert list(pool.input) == ["X"]
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert attrs["pads"] == [2, 2]
         assert attrs["count_include_pad"] == 1
 
     def test_fuse_pad_into_avgpool_pad_feature_no_fuse_opset10(self):
