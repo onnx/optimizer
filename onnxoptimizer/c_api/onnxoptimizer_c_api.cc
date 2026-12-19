@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#include "onnxoptimizer_c_api.h"
+
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +12,6 @@
 #include "onnx/proto_utils.h"
 #include "onnxoptimizer/model_util.h"
 #include "onnxoptimizer/optimize.h"
-#include "onnxoptimizer_c_api.h"
 
 static const char** CopyPasses(const std::vector<std::string>& passes) {
   size_t n = passes.size();
@@ -46,17 +47,14 @@ const char** C_API_GetFuseAndEliminationPass() {
 }
 
 void C_API_ReleasePasses(const char*** passes) {
-  if (!passes) {
+  if (!passes || !*passes) {
     return;
   }
-  const char* p = passes[0][0];
-  while (p) {
-    void* cur = reinterpret_cast<void*>(const_cast<char*>(p));
-    p++;
-    free(cur);
+  for (const char** it = *passes; *it; ++it) {
+    free(const_cast<char*>(*it));
   }
-  free(passes[0]);
-  passes[0] = NULL;
+  free(const_cast<char**>(*passes));
+  *passes = NULL;
 }
 
 static bool SerializeProtoAndCopy(const ONNX_NAMESPACE::ModelProto& p,
@@ -77,10 +75,8 @@ static std::pair<bool, ONNX_NAMESPACE::ModelProto> Optimize(
     const ONNX_NAMESPACE::ModelProto& proto, const char** passes,
     const bool fix_point) {
   std::vector<std::string> names;
-  const char* p = passes[0];
-  while (p) {
-    names.push_back(std::string(p));
-    p++;
+  for (const char* const* it = passes; *it; ++it) {
+    names.emplace_back(*it);
   }
   if (names.empty()) {
     return std::make_pair(false, ONNX_NAMESPACE::ModelProto());
@@ -120,10 +116,10 @@ bool C_API_Optimize(const char* mp_in_buffer, const size_t mp_in_size,
   return SerializeProtoAndCopy(result, mp_out_buffer, mp_out_size);
 }
 
-bool C_API_OtimizeFromFile(const char* import_model_path,
-                           const char* export_model_path, const char** passes,
-                           const bool fix_point, const bool save_external_data,
-                           const char* data_file_name) {
+bool C_API_OptimizeFromFile(const char* import_model_path,
+                            const char* export_model_path, const char** passes,
+                            const bool fix_point, const bool save_external_data,
+                            const char* data_file_name) {
   if (!import_model_path || !export_model_path || !passes ||
       (save_external_data && !data_file_name)) {
     return false;
@@ -140,10 +136,18 @@ bool C_API_OtimizeFromFile(const char* import_model_path,
     }
     ONNX_NAMESPACE::optimization::saveModel(
         &result, std::string(export_model_path), save_external_data,
-        std::string(data_file_name));
+        save_external_data ? std::string(data_file_name) : std::string());
     return true;
   } catch (std::exception& e) {
     std::cerr << e.what();
     return false;
   }
+}
+
+bool C_API_OtimizeFromFile(const char* import_model_path,
+                           const char* export_model_path, const char** passes,
+                           const bool fix_point, const bool save_external_data,
+                           const char* data_file_name) {
+  return C_API_OptimizeFromFile(import_model_path, export_model_path, passes,
+                                fix_point, save_external_data, data_file_name);
 }
