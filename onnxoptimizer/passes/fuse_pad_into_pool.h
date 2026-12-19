@@ -166,12 +166,12 @@ struct FusePadIntoPool final : public PredicateBasedPass {
     }
 
     // Explicit pads cannot be combined with auto_pad.
-    if (pool->hasAttribute(Symbol("auto_pad"))) {
+    const bool has_auto_pad = pool->hasAttribute(Symbol("auto_pad"));
+    if (has_auto_pad) {
       const auto& auto_pad = pool->s(Symbol("auto_pad"));
       if (auto_pad != "NOTSET" && auto_pad != "VALID") {
         return false;
       }
-      pool->removeAttribute(Symbol("auto_pad"));
     }
 
     int pool_pads_size = pads_size - 4;
@@ -179,11 +179,34 @@ struct FusePadIntoPool final : public PredicateBasedPass {
     // Fuse into existing padding, if available
     if (pool->hasAttribute(kpads)) {
       pool_pads = pool->is(kpads);
+      if (static_cast<int>(pool_pads.size()) != pool_pads_size) {
+        return false;
+      }
     }
 
     for (int i = 2, j = 0; i < pads_size / 2; ++i, ++j) {
       pool_pads[j] += pads[i];
       pool_pads[pool_pads_size / 2 + j] += pads[pads_size / 2 + i];
+    }
+
+    // Pool padding must be smaller than the kernel on each side (ONNX Runtime
+    // rejects the model otherwise), so keep a Pad that would reach it separate.
+    if (!pool->hasAttribute(kkernel_shape)) {
+      return false;
+    }
+    const auto& kernel_shape = pool->is(kkernel_shape);
+    if (static_cast<int>(kernel_shape.size()) != pool_pads_size / 2) {
+      return false;
+    }
+    for (int j = 0; j < pool_pads_size / 2; ++j) {
+      if (pool_pads[j] >= kernel_shape[j] ||
+          pool_pads[pool_pads_size / 2 + j] >= kernel_shape[j]) {
+        return false;
+      }
+    }
+
+    if (has_auto_pad) {
+      pool->removeAttribute(Symbol("auto_pad"));
     }
 
     if (pool->kind() == Symbol("AveragePool")) {
