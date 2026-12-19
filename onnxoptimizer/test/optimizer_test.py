@@ -3074,8 +3074,10 @@ class TestOptimizer(unittest.TestCase):
         assert attrs["count_include_pad"] == 1
 
     def test_fuse_pad_into_avgpool_combined_pad_smaller_than_kernel(self):
+        # Both sources are asymmetric: pool pads [1, 0] plus Pad [0, 2] give [1, 2],
+        # with the end side at kernel - 1.
         graph = self._pad_pool_graph(
-            "AveragePool", [0, 0, 1, 0, 0, 1], 3, 6, pads=[1, 1], count_include_pad=1
+            "AveragePool", [0, 0, 0, 0, 0, 2], 3, 5, pads=[1, 0], count_include_pad=1
         )
         optimized_model = self._optimized(
             graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
@@ -3086,7 +3088,7 @@ class TestOptimizer(unittest.TestCase):
         assert pool.op_type == "AveragePool"
         assert list(pool.input) == ["X"]
         attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
-        assert attrs["pads"] == [2, 2]
+        assert attrs["pads"] == [1, 2]
         assert attrs["count_include_pad"] == 1
 
     def test_fuse_pad_into_avgpool_pad_feature_no_fuse_opset10(self):
