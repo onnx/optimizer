@@ -47,6 +47,11 @@ struct FuseQKV final : public PredicateBasedPass {
     const Tensor* q_t = FetchConstantTensor(q->input(1));
     const Tensor* k_t = FetchConstantTensor(k->input(1));
     const Tensor* v_t = FetchConstantTensor(v->input(1));
+    // FetchConstantTensor returns nullptr for a Constant node that has no
+    // 'value' attribute (for example 'value_floats').
+    if (!q_t || !k_t || !v_t) {
+      return false;
+    }
     if (q_t->sizes().size() < 2 || q_t->sizes() != k_t->sizes() ||
         q_t->sizes() != v_t->sizes()) {
       return false;

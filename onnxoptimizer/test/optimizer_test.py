@@ -2543,6 +2543,45 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[0].attribute[1].name == "pads"
         assert list(optimized_model.graph.node[0].attribute[1].ints) == [1, 1]
 
+    def test_fuse_pad_into_avgpool_preserves_ceil_mode_windows(self):
+        x = np.array([[[2.0, 4.0, 6.0, 8.0]]], dtype=np.float32)
+        cases = (
+            (1, 0, 1, [3.0, 7.0, 0.0], ["Pad", "AveragePool"]),
+            (0, 0, 1, [3.0, 7.0], ["AveragePool"]),
+            (1, 1, 0, [1.0, 5.0, 8.0], ["AveragePool"]),
+        )
+        for ceil_mode, left, right, expected, operators in cases:
+            with self.subTest(ceil_mode=ceil_mode, left=left, right=right):
+                pads = numpy_helper.from_array(
+                    np.array([0, 0, left, 0, 0, right], dtype=np.int64), "Pads"
+                )
+                graph = helper.make_graph(
+                    [
+                        helper.make_node("Pad", ["X", "Pads"], ["P"]),
+                        helper.make_node(
+                            "AveragePool",
+                            ["P"],
+                            ["Y"],
+                            kernel_shape=[2],
+                            strides=[2],
+                            ceil_mode=ceil_mode,
+                            count_include_pad=1,
+                        ),
+                    ],
+                    "test",
+                    [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 1, 4])],
+                    [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, None])],
+                    [pads],
+                )
+                model = helper.make_model(
+                    graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10
+                )
+                optimized = self._optimized(model, ["fuse_pad_into_pool"], compare_result=False)
+                for candidate in (model, optimized):
+                    (actual,) = ReferenceEvaluator(candidate).run(None, {"X": x})
+                    np.testing.assert_array_equal(actual.ravel(), expected)
+                assert [node.op_type for node in optimized.graph.node] == operators
+
     def test_fuse_pad_into_avgpool_1d(self):
         pad = helper.make_node("Pad", ["X", "Pads"], ["P"], mode="constant")
         avg_pool = helper.make_node(
@@ -3846,7 +3885,7 @@ class TestOptimizer(unittest.TestCase):
                 initializer=initializers,
                 value_info=[helper.make_tensor_value_info("Y", tensor_type, (5, 3, 24, 24))],
             )
-            optimized_model = self._optimized(graph, ["fuse_bn_into_conv"])  # noqa
+            self._optimized(graph, ["fuse_bn_into_conv"])
 
     def test_fuse_bn_into_conv_transpose_simple(self):  # type: () -> None
         for tensor_type, np_type in [(TensorProto.FLOAT, np.float32)]:
@@ -5041,6 +5080,28 @@ class TestOptimizer(unittest.TestCase):
 
         assert len(optimized_model.graph.node) == 3
         assert optimized_model.graph.node[0].op_type == "Split"
+
+    def test_eliminate_nop_with_unit_half_precision(self):  # type: () -> None
+        for tensor_type in [TensorProto.FLOAT16, TensorProto.BFLOAT16]:
+            one = helper.make_tensor("one", tensor_type, [2], [1.0, 1.0])
+            mul = helper.make_node("Mul", ["X", "one"], ["X1"])
+            relu = helper.make_node("Relu", ["X1"], ["Y"])
+            graph = helper.make_graph(
+                [mul, relu],
+                "test",
+                [helper.make_tensor_value_info("X", tensor_type, [3, 2])],
+                [helper.make_tensor_value_info("Y", tensor_type, [3, 2])],
+                [one],
+            )
+            optimized_model = self._optimized(
+                graph,
+                ["eliminate_nop_with_unit", "eliminate_deadend"],
+                compare_result=False,
+            )
+
+            assert len(optimized_model.graph.node) == 1, tensor_type
+            assert optimized_model.graph.node[0].op_type == "Relu"
+            assert optimized_model.graph.node[0].input[0] == "X"
 
     def test_eliminate_nop_with_unit(self):  # type: () -> None
         X = helper.make_tensor_value_info("X", TensorProto.FLOAT, [3, 2])
