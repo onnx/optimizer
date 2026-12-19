@@ -2577,9 +2577,17 @@ class TestOptimizer(unittest.TestCase):
                     graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10
                 )
                 optimized = self._optimized(model, ["fuse_pad_into_pool"], compare_result=False)
-                for candidate in (model, optimized):
-                    (actual,) = ReferenceEvaluator(candidate).run(None, {"X": x})
-                    np.testing.assert_array_equal(actual.ravel(), expected)
+                (original_result,) = ReferenceEvaluator(model).run(None, {"X": x})
+                (optimized_result,) = ReferenceEvaluator(optimized).run(None, {"X": x})
+                # The optimized model must compute what the original computes.
+                np.testing.assert_array_equal(optimized_result, original_result)
+                # The expected values match onnxruntime, PyTorch and onnx <= 1.23.
+                # The AveragePool reference implementation in onnx 1.24.0 divides
+                # a ceil_mode window that extends past the input by the full kernel
+                # size when count_include_pad=1 (a regression from
+                # https://github.com/onnx/onnx/pull/8174), so skip the check there.
+                if not (ceil_mode and onnx.__version__ == "1.24.0"):
+                    np.testing.assert_array_equal(original_result.ravel(), expected)
                 assert [node.op_type for node in optimized.graph.node] == operators
 
     def test_fuse_pad_into_avgpool_1d(self):
