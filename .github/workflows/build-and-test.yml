@@ -33,6 +33,10 @@ jobs:
       CIBW_BEFORE_TEST_LINUX: pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cpu
       CIBW_TEST_COMMAND: pytest {project}/onnxoptimizer/test
       CIBW_TEST_COMMAND_LINUX: cd {project} && pytest
+      # Neither onnx nor numpy (2.2.x is the last release for Python 3.10)
+      # publish cp310 win_arm64 wheels, so installing the test dependencies
+      # means building them from source, which fails on the runner.
+      CIBW_TEST_SKIP: "cp310-win_arm64"
       CIBW_ENVIRONMENT: CMAKE_ARGS="-DONNX_USE_LITE_PROTO=ON"
       CIBW_BUILD: "${{ matrix.python }}-*"      
       CIBW_SKIP: "*-win32 *-manylinux_i686 *-musllinux_*"
