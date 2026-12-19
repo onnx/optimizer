@@ -2543,6 +2543,45 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[0].attribute[1].name == "pads"
         assert list(optimized_model.graph.node[0].attribute[1].ints) == [1, 1]
 
+    def test_fuse_pad_into_avgpool_preserves_ceil_mode_windows(self):
+        x = np.array([[[2.0, 4.0, 6.0, 8.0]]], dtype=np.float32)
+        cases = (
+            (1, 0, 1, [3.0, 7.0, 0.0], ["Pad", "AveragePool"]),
+            (0, 0, 1, [3.0, 7.0], ["AveragePool"]),
+            (1, 1, 0, [1.0, 5.0, 8.0], ["AveragePool"]),
+        )
+        for ceil_mode, left, right, expected, operators in cases:
+            with self.subTest(ceil_mode=ceil_mode, left=left, right=right):
+                pads = numpy_helper.from_array(
+                    np.array([0, 0, left, 0, 0, right], dtype=np.int64), "Pads"
+                )
+                graph = helper.make_graph(
+                    [
+                        helper.make_node("Pad", ["X", "Pads"], ["P"]),
+                        helper.make_node(
+                            "AveragePool",
+                            ["P"],
+                            ["Y"],
+                            kernel_shape=[2],
+                            strides=[2],
+                            ceil_mode=ceil_mode,
+                            count_include_pad=1,
+                        ),
+                    ],
+                    "test",
+                    [helper.make_tensor_value_info("X", TensorProto.FLOAT, [1, 1, 4])],
+                    [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [1, 1, None])],
+                    [pads],
+                )
+                model = helper.make_model(
+                    graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10
+                )
+                optimized = self._optimized(model, ["fuse_pad_into_pool"], compare_result=False)
+                for candidate in (model, optimized):
+                    (actual,) = ReferenceEvaluator(candidate).run(None, {"X": x})
+                    np.testing.assert_array_equal(actual.ravel(), expected)
+                assert [node.op_type for node in optimized.graph.node] == operators
+
     def test_fuse_pad_into_avgpool_1d(self):
         pad = helper.make_node("Pad", ["X", "Pads"], ["P"], mode="constant")
         avg_pool = helper.make_node(
