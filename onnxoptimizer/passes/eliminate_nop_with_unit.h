@@ -62,7 +62,8 @@ struct EliminateOpWithUnit final : public PredicateBasedPass {
       return isAllOf(tensor, 0x3c00);
     }
     if (tensor.elem_type() == TensorProto_DataType_BFLOAT16) {
-      return isAllOf(tensor, BFloat16(1.f));
+      // Bit pattern of 1.0 in bfloat16; isAllOf converts the int bit-wise.
+      return isAllOf(tensor, 0x3f80);
     }
     return isAllOf(tensor, 1);
   }
