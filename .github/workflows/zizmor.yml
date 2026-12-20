@@ -12,9 +12,16 @@ on:
 
 permissions: {}
 
+# Cancel superseded runs of a pull request; runs for main and manual runs get
+# their own group (by run id), so they are never cancelled or queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   zizmor:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       security-events: write
       contents: read # only needed for private repos
