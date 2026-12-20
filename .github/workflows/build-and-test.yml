@@ -16,6 +16,13 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded runs of a pull request. Pushes to main, tags and manual
+# runs each get their own group (by run id), so they are never cancelled or
+# queued behind one another: every main commit is tested and tag runs publish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build_wheels:
     env:
