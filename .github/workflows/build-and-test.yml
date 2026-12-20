@@ -16,6 +16,13 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded runs of a pull request. Pushes to main, tags and manual
+# runs each get their own group (by run id), so they are never cancelled or
+# queued behind one another: every main commit is tested and tag runs publish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build_wheels:
     env:
@@ -38,6 +45,7 @@ jobs:
       CIBW_SKIP: "*-win32 *-manylinux_i686 *-musllinux_*"
     name: Build whls ${{ matrix.os }}${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +75,7 @@ jobs:
   build_sdist:
     name: Build source distribution
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -88,9 +97,26 @@ jobs:
         name: sdist
         path: dist/*.tar.gz
 
+  # Single status for the whole wheel matrix, so that branch rules can require
+  # one check that does not change when the matrix does.
+  build_wheels_result:
+    name: All wheels built
+    if: ${{ always() }}
+    needs: build_wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Check wheel build results
+      env:
+        RESULT: ${{ needs.build_wheels.result }}
+      run: |
+        echo "build_wheels result: $RESULT"
+        test "$RESULT" = "success"
+
   collect_dist:
     name: Collect distributions
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [build_wheels, build_sdist]
   
     steps:
@@ -123,6 +149,7 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: collect_dist
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
   
