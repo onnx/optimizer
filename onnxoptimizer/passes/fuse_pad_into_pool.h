@@ -205,6 +205,13 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       if (pool_pads.size() != 2 * spatial_rank) {
         return false;
       }
+      // auto_pad=VALID ignores these pads, so they must not become active when
+      // auto_pad is removed.
+      if (has_auto_pad && pool->s(Symbol("auto_pad")) == "VALID" &&
+          std::any_of(pool_pads.begin(), pool_pads.end(),
+                      [](int64_t value) { return value != 0; })) {
+        return false;
+      }
     }
 
     for (size_t j = 0; j < spatial_rank; ++j) {
