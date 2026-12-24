@@ -133,17 +133,21 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       }
     }
 
-    // check if some values in 'pads' prevents us from fusing it into 'Conv'
+    // check if some values in 'pads' prevent us from fusing it into the pool
     // node
-    int pads_size = static_cast<int>(pads.size());
+    if (pads.size() < 4 || pads.size() % 2 != 0) {
+      return false;
+    }
+    // 'pads' holds the begin widths of every input dim, then the end widths.
+    const size_t rank = pads.size() / 2;
 
-    // check if padding is applied only on feature dims
-    if (pads[0] != 0 || pads[1] != 0 || pads[pads_size / 2] != 0 ||
-        pads[pads_size / 2 + 1] != 0) {
+    // check if padding is applied only on spatial dims
+    if (pads[0] != 0 || pads[1] != 0 || pads[rank] != 0 ||
+        pads[rank + 1] != 0) {
       return false;
     }
 
-    // check if padding is only positive
+    // check if padding is nonnegative
     if (std::any_of(pads.begin(), pads.end(),
                     [](int64_t local_value) { return local_value < 0; })) {
       return false;
@@ -153,7 +157,7 @@ struct FusePadIntoPool final : public PredicateBasedPass {
     // windows are valid when the trailing padding is part of the input tensor.
     const bool ceil_mode =
         GetValueFromAttrWithDefault(pool, Symbol("ceil_mode"), int64_t{0}) != 0;
-    if (ceil_mode && std::any_of(pads.begin() + pads_size / 2, pads.end(),
+    if (ceil_mode && std::any_of(pads.begin() + rank, pads.end(),
                                  [](int64_t value) { return value > 0; })) {
       return false;
     }
@@ -174,16 +178,64 @@ struct FusePadIntoPool final : public PredicateBasedPass {
       }
     }
 
-    int pool_pads_size = pads_size - 4;
-    std::vector<int64_t> pool_pads(pool_pads_size, 0);
+    // Explicit pads cannot be combined with auto_pad.
+    const bool has_auto_pad = pool->hasAttribute(Symbol("auto_pad"));
+    if (has_auto_pad) {
+      const auto& auto_pad = pool->s(Symbol("auto_pad"));
+      if (auto_pad != "NOTSET" && auto_pad != "VALID") {
+        return false;
+      }
+    }
+
+    // ONNX Runtime rejects a pool whose padding on any side is not smaller
+    // than the raw kernel dim (even with dilation). Keep the Pad separate when
+    // the existing pool pads plus the Pad widths would reach it on any side.
+    if (!pool->hasAttribute(kkernel_shape)) {
+      return false;
+    }
+    const auto& kernel_shape = pool->is(kkernel_shape);
+    const size_t spatial_rank = rank - 2;
+    if (kernel_shape.size() != spatial_rank) {
+      return false;
+    }
+    std::vector<int64_t> pool_pads(2 * spatial_rank, 0);
     // Fuse into existing padding, if available
     if (pool->hasAttribute(kpads)) {
       pool_pads = pool->is(kpads);
+      if (pool_pads.size() != 2 * spatial_rank) {
+        return false;
+      }
+      // auto_pad=VALID ignores these pads, so they must not become active when
+      // auto_pad is removed.
+      if (has_auto_pad && pool->s(Symbol("auto_pad")) == "VALID" &&
+          std::any_of(pool_pads.begin(), pool_pads.end(),
+                      [](int64_t value) { return value != 0; })) {
+        return false;
+      }
     }
 
-    for (int i = 2, j = 0; i < pads_size / 2; ++i, ++j) {
-      pool_pads[j] += pads[i];
-      pool_pads[pool_pads_size / 2 + j] += pads[pads_size / 2 + i];
+    for (size_t j = 0; j < spatial_rank; ++j) {
+      const int64_t kernel = kernel_shape[j];
+      if (kernel <= 0) {
+        return false;
+      }
+      const int64_t pad_begin = pads[2 + j];
+      const int64_t pad_end = pads[rank + 2 + j];
+      int64_t& pool_begin = pool_pads[j];
+      int64_t& pool_end = pool_pads[spatial_rank + j];
+      // Pad widths are nonnegative (checked above) and kernel >= 1, so
+      // kernel - 1 - width cannot overflow, and the sums below stay < kernel.
+      if (pool_begin < 0 || pool_end < 0 ||
+          pool_begin > kernel - 1 - pad_begin ||
+          pool_end > kernel - 1 - pad_end) {
+        return false;
+      }
+      pool_begin += pad_begin;
+      pool_end += pad_end;
+    }
+
+    if (has_auto_pad) {
+      pool->removeAttribute(Symbol("auto_pad"));
     }
 
     if (pool->kind() == Symbol("AveragePool")) {
