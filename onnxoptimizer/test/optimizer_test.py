@@ -5689,7 +5689,6 @@ class TestOptimizer(unittest.TestCase):
                     model, cases, reorder, passes=passes, fixed_point=fixed_point
                 )
 
-    @pytest.mark.xfail
     def test_fuse_consecutive_slices_1(self):  # type: () -> None
         graph = parser.parse_graph("""
                agraph (float[1, 3, 640, 640] X) => (float[1, 3, 320, 320] Z)
@@ -5721,7 +5720,6 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[3].op_type == "Concat"
         assert optimized_model.graph.node[4].op_type == "Slice"
 
-    @pytest.mark.xfail
     def test_fuse_consecutive_slices_2(self):  # type: () -> None
         graph = parser.parse_graph("""
                agraph (float[1, 3, 640, 640] X) => (float[1, 3, 320, 320] Z)
@@ -5753,7 +5751,6 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[3].op_type == "Concat"
         assert optimized_model.graph.node[4].op_type == "Slice"
 
-    @pytest.mark.xfail
     def test_fuse_consecutive_slices_3(self):  # type: () -> None
         graph = parser.parse_graph("""
                agraph (float[1, 3, 640, 640] X) => (float[1, 3, 320, 320] Z)
@@ -5785,7 +5782,6 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[3].op_type == "Concat"
         assert optimized_model.graph.node[4].op_type == "Slice"
 
-    @pytest.mark.xfail
     def test_fuse_consecutive_slices_4(self):  # type: () -> None
         graph = parser.parse_graph("""
                agraph (float[1, 3, 640, 640] X) => (float[1, 3, 320, 320] Z)
@@ -5816,6 +5812,57 @@ class TestOptimizer(unittest.TestCase):
         assert optimized_model.graph.node[2].op_type == "Concat"
         assert optimized_model.graph.node[3].op_type == "Concat"
         assert optimized_model.graph.node[4].op_type == "Slice"
+
+    def test_fuse_consecutive_slices_optional_steps(self):
+        # Both omitting a trailing input and using an empty name mean default steps.
+        for first, second in [
+            ([""], ["step"]),
+            (["steps"], [""]),
+            ([""], [""]),
+            ([], ["step"]),
+            (["steps"], []),
+            ([], []),
+        ]:
+            with self.subTest(first=first, second=second):
+                graph = parser.parse_graph("""
+                    agraph (float[4, 5, 6] X) => (float[?, ?, ?] Z)
+                    {
+                        starts = Constant<value=int64[2]{0, 0}>()
+                        ends = Constant<value=int64[2]{4, 5}>()
+                        axes = Constant<value=int64[2]{0, 1}>()
+                        steps = Constant<value=int64[2]{2, 1}>()
+                        start = Constant<value=int64[1]{0}>()
+                        end = Constant<value=int64[1]{6}>()
+                        axis = Constant<value=int64[1]{-1}>()
+                        step = Constant<value=int64[1]{2}>()
+                        Y = Slice(X, starts, ends, axes)
+                        Z = Slice(Y, start, end, axis)
+                    }
+                """)
+                graph.node[-2].input.extend(first)
+                graph.node[-1].input.extend(second)
+                graph.value_info.append(
+                    helper.make_tensor_value_info("Y", TensorProto.FLOAT, [None, 5, 6])
+                )
+                model = helper.make_model(
+                    graph, opset_imports=[helper.make_opsetid("", 13)], ir_version=10
+                )
+                optimized = self._optimized(
+                    model,
+                    ["fuse_consecutive_slices", "eliminate_deadend"],
+                    compare_result=False,
+                )
+                checker.check_model(optimized, full_check=True)
+                slices = [n for n in optimized.graph.node if n.op_type == "Slice"]
+                assert len(slices) == 1
+                assert len(slices[0].input) == (
+                    5 if "steps" in first or "step" in second else 4
+                )
+                feeds = {"X": np.arange(120, dtype=np.float32).reshape(4, 5, 6)}
+                np.testing.assert_array_equal(
+                    ReferenceEvaluator(optimized).run(None, feeds)[0],
+                    ReferenceEvaluator(model).run(None, feeds)[0],
+                )
 
     def test_fuse_consecutive_slices_with_same_axes(self):  # type: () -> None
         graph = parser.parse_graph("""
