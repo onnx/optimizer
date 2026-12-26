@@ -22,17 +22,18 @@ struct EliminateNopReshape final : public PredicateBasedPass {
     return "eliminate_nop_reshape";
   }
 
-  bool patternMatchPredicate(Node *node) override {
-    return node->kind() == kReshape && !node->inputs()[0]->sizes().empty() &&
-           IsConstantTensor(node, 1);
+  bool patternMatchPredicate(Node* node) override {
+    // Reshape-1 has no shape input.
+    return node->kind() == kReshape && node->inputs().size() == 2 &&
+           !node->inputs()[0]->sizes().empty() && IsConstantTensor(node, 1);
   }
 
-  bool runTransform(Node *node, Graph &graph,
-                    NodeDestroyType &destroy_current) override {
-    const auto &old_shape = node->inputs()[0]->sizes();
-    const auto *new_shape_input = node->inputs()[1];
+  bool runTransform(Node* node, Graph& graph,
+                    NodeDestroyType& destroy_current) override {
+    const auto& old_shape = node->inputs()[0]->sizes();
+    const auto* new_shape_input = node->inputs()[1];
 
-    const Tensor *new_shape_tensor = FetchConstantTensor(new_shape_input);
+    const Tensor* new_shape_tensor = FetchConstantTensor(new_shape_input);
     if (!new_shape_tensor) {
       return false;
     }
@@ -52,7 +53,7 @@ struct EliminateNopReshape final : public PredicateBasedPass {
       const auto new_dim = new_shape[i];
       // the dim can be copied from the input only when allowzero == 0
       if (new_dim == 0 && !(node->hasAttribute(Symbol("allowzero")) &&
-                      node->i(Symbol("allowzero")) == 1)) {
+                            node->i(Symbol("allowzero")) == 1)) {
         continue;
       }
       if (old_shape[i].is_int) {
