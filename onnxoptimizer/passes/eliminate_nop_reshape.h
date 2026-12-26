@@ -23,7 +23,9 @@ struct EliminateNopReshape final : public PredicateBasedPass {
   }
 
   bool patternMatchPredicate(Node *node) override {
-    return node->kind() == kReshape && !node->inputs()[0]->sizes().empty() &&
+    // Reshape-1 has no shape input.
+    return node->kind() == kReshape && node->inputs().size() == 2 &&
+           !node->inputs()[0]->sizes().empty() &&
            IsConstantTensor(node, 1);
   }
 

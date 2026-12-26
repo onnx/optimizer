@@ -46,9 +46,16 @@ struct EliminateConsecutiveIdempotentOps final : public PredicateBasedPass {
         node->i(Symbol("allowzero")) == 1) {
       return true;
     }
+    // Reshape-1 has no shape input.
+    if (node->inputs().size() < 2) {
+      return false;
+    }
     const Tensor* shape = FetchConstantTensor(node->input(1));
+    // The values of a tensor with unloaded external data are unknown.
     if (shape == nullptr ||
-        shape->elem_type() != ONNX_NAMESPACE::TensorProto_DataType_INT64) {
+        shape->elem_type() != ONNX_NAMESPACE::TensorProto_DataType_INT64 ||
+        shape->data_location() ==
+            ONNX_NAMESPACE::TensorProto_DataLocation_EXTERNAL) {
       return false;
     }
     const auto dims = ParseTensorData<int64_t>(shape);

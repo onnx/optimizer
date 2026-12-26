@@ -4,6 +4,7 @@
 
 import io
 import os
+import tempfile
 import unittest
 from collections import OrderedDict
 from typing import Optional
@@ -24,6 +25,7 @@ from onnx import (
     ModelProto,
     TensorProto,
     checker,
+    external_data_helper,
     helper,
     numpy_helper,
     parser,
@@ -5716,6 +5718,81 @@ class TestOptimizer(unittest.TestCase):
     def test_eliminate_consecutive_idempotent_reshape_without_zero_dim(self):
         # Without a `0` in the outer shape the pair is still fused.
         self._assert_consecutive_reshapes((3, -1), (3, 8), expected_reshapes=1)
+
+    def test_eliminate_consecutive_idempotent_reshape_with_external_shape(self):
+        # The values of an unloaded external shape are unknown, so the pair must
+        # not be fused.
+        outer_shape = numpy_helper.from_array(np.array([0, -1], dtype=np.int64), "Shape2")
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Reshape", ["X", "Shape1"], ["T1"]),
+                    helper.make_node("Reshape", ["T1", "Shape2"], ["Z"]),
+                ],
+                "graph",
+                [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+                [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (3, 8))],
+                [
+                    numpy_helper.from_array(np.array([3, 2, 4], dtype=np.int64), "Shape1"),
+                    outer_shape,
+                ],
+            ),
+            ir_version=7,
+            opset_imports=[helper.make_opsetid("", 11)],
+        )
+        x = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        expected = x.reshape(3, 2, 4).reshape(3, 8)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "model.onnx")
+            onnx.save_model(
+                model,
+                path,
+                save_as_external_data=True,
+                location="weights.bin",
+                size_threshold=0,
+                convert_attribute=False,
+            )
+            unloaded = onnx.load(path, load_external_data=False)
+            assert all(
+                external_data_helper.uses_external_data(tensor)
+                for tensor in unloaded.graph.initializer
+            )
+            for passes in (["eliminate_consecutive_idempotent_ops"], None):
+                with self.subTest(passes=passes):
+                    optimized = onnxoptimizer.optimize(unloaded, passes, True)
+                    external_data_helper.load_external_data_for_model(optimized, directory)
+                    checker.check_model(optimized, full_check=True)
+                    (actual,) = ReferenceEvaluator(optimized).run(None, {"X": x})
+                    np.testing.assert_array_equal(actual, expected)
+                    self.assertEqual(
+                        [node.op_type for node in optimized.graph.node], ["Reshape"] * 2
+                    )
+
+    def test_eliminate_consecutive_idempotent_reshape_opset1(self):
+        # Reshape-1 takes the shape as an attribute and has a single input.
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Reshape", ["X"], ["T1"], shape=[3, 2, 4]),
+                    helper.make_node("Reshape", ["T1"], ["Z"], shape=[3, 8]),
+                ],
+                "graph",
+                [helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3, 4))],
+                [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (3, 8))],
+            ),
+            ir_version=3,
+            opset_imports=[helper.make_opsetid("", 1)],
+        )
+        checker.check_model(model)
+        for passes in (["eliminate_consecutive_idempotent_ops"], None):
+            with self.subTest(passes=passes):
+                optimized = onnxoptimizer.optimize(model, passes, True)
+                checker.check_model(optimized)
+                self.assertEqual(
+                    [list(node.attribute[0].ints) for node in optimized.graph.node],
+                    [[3, 2, 4], [3, 8]],
+                )
 
     def test_eliminate_consecutive_idempotent_sign_op(self):
         model = parser.parse_model("""
