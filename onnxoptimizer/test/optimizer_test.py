@@ -6094,6 +6094,26 @@ class TestOptimizer(unittest.TestCase):
         assert len(optimized_model.graph.node) == 3
         assert all(node.op_type == "MatMul" for node in optimized_model.graph.node)
 
+    def test_fuse_qkv_shared_graph_input(self):  # type: () -> None
+        graph = parser.parse_graph("""
+               agraph (float[1, 2, 3] X) => (float[1, 2, 3] Z)
+               <float[3, 3] WQ = {1, 0, 2, 0, 1, 0, 3, 0, 1},
+                float[3, 3] WK = {0, 1, 0, 2, 0, 1, 0, 1, 1},
+                float[3, 3] WV = {1, 1, 0, 0, 2, 0, 1, 0, 3}>
+               {
+                  Q = MatMul(X, WQ)
+                  K = MatMul(X, WK)
+                  V = MatMul(X, WV)
+                  S = Add(Q, K)
+                  Z = Mul(S, V)
+               }
+            """)
+
+        optimized_model = self._optimized(graph, ["fuse_qkv", "eliminate_deadend"])
+
+        op_types = [node.op_type for node in optimized_model.graph.node]
+        assert op_types == ["Concat", "MatMul", "Split", "Add", "Mul"]
+
     def test_fuse_consecutive_unsqueezes_opset13(self):  # type: () -> None
         graph = parser.parse_graph("""
                agraph (float[4, 64, 160, 160] X) => (float[1, 1, 1, 4, 64, 1, 160, 160, 1, 1, 1] Z)
