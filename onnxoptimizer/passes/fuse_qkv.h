@@ -56,9 +56,9 @@ struct FuseQKV final : public PredicateBasedPass {
         q_t->sizes() != v_t->sizes()) {
       return false;
     }
-    Node* prev = PrevNode(n, 0);
     Node* cat = graph.create(kConcat, 1);
-    cat->insertAfter(prev);
+    // not after the shared input: it can be a graph input
+    cat->insertBefore(n);
     cat->addInput(q->input(1));
     cat->addInput(k->input(1));
     cat->addInput(v->input(1));
