@@ -1272,6 +1272,26 @@ class TestOptimizer(unittest.TestCase):
         assert len(optimized_model.graph.node[3].attribute[0].g.node) == 1
         assert optimized_model.graph.node[3].attribute[0].g.node[0].op_type == "Gemm"
 
+    def test_fuse_transpose_into_gemm_default_perm(self):
+        graph = helper.make_graph(
+            [
+                helper.make_node("Transpose", ["X"], ["A"]),
+                helper.make_node("Transpose", ["Y"], ["B"]),
+                helper.make_node("Gemm", ["A", "B"], ["Z"], transB=1),
+            ],
+            "test",
+            [
+                helper.make_tensor_value_info("X", TensorProto.FLOAT, (2, 3)),
+                helper.make_tensor_value_info("Y", TensorProto.FLOAT, (2, 5)),
+            ],
+            [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (3, 5))],
+        )
+        optimized = self._optimized(graph, ["fuse_transpose_into_gemm"])
+        (gemm,) = optimized.graph.node
+        assert gemm.op_type == "Gemm"
+        assert list(gemm.input) == ["X", "Y"]
+        assert {attr.name: attr.i for attr in gemm.attribute} == {"transA": 1, "transB": 0}
+
     def _conv_mul_graph(self, scale_shape, with_bias):
         # Conv(X, W[, B]) -> Mul(., S), with constant W/B/S.
         C_out, C_in, k = 4, 3, 3
