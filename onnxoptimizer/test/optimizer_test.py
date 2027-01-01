@@ -2927,6 +2927,240 @@ class TestOptimizer(unittest.TestCase):
                     (actual,) = ReferenceEvaluator(optimized_model).run(None, {"X": x})
                     np.testing.assert_array_equal(actual, expected)
 
+    def test_fuse_pad_into_avgpool_with_valid_autopad(self):
+        pad = helper.make_node("Pad", ["X", "Pads"], ["P"])
+        avg_pool = helper.make_node(
+            "AveragePool", ["P"], ["Z"], kernel_shape=[1, 2], auto_pad="VALID"
+        )
+        graph = helper.make_graph(
+            [pad, avg_pool],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 1, 2))],
+            [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (1, 1, 1, 3))],
+            [helper.make_tensor("Pads", TensorProto.INT64, (8,), [0, 0, 0, 1, 0, 0, 0, 1])],
+        )
+        optimized_model = self._optimized(graph, ["fuse_pad_into_pool"])
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "AveragePool"
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert "auto_pad" not in attrs
+        assert attrs["pads"] == [0, 1, 0, 1]
+        assert attrs["count_include_pad"] == 1
+
+    def _pad_pool_graph(
+        self, pool_op, pad_pads, kernel, out_len, pad_value=None, **pool_attrs
+    ):
+        inputs = ["X", "Pads"]
+        initializers = [helper.make_tensor("Pads", TensorProto.INT64, (6,), pad_pads)]
+        if pad_value is not None:
+            inputs.append("Value")
+            initializers.append(
+                helper.make_tensor("Value", TensorProto.FLOAT, (), [pad_value])
+            )
+        pad = helper.make_node("Pad", inputs, ["P"])
+        pool = helper.make_node(
+            pool_op, ["P"], ["Z"], kernel_shape=[kernel], strides=[1], **pool_attrs
+        )
+        return helper.make_graph(
+            [pad, pool],
+            "test",
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 4))],
+            [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (1, 1, out_len))],
+            initializers,
+        )
+
+    def _assert_pad_pool_unchanged(self, graph, optimized_model):
+        """Compare graph inputs/outputs (names, types, shapes), each node's domain,
+        op_type, wiring and attributes, and each initializer's dtype, dims and values."""
+
+        def summary(g):
+            nodes = [
+                (
+                    n.domain,
+                    n.op_type,
+                    list(n.input),
+                    list(n.output),
+                    {a.name: helper.get_attribute_value(a) for a in n.attribute},
+                )
+                for n in g.node
+            ]
+            inits = {
+                t.name: (t.data_type, list(t.dims), numpy_helper.to_array(t).tolist())
+                for t in g.initializer
+            }
+            return list(g.input), list(g.output), nodes, inits
+
+        assert summary(optimized_model.graph) == summary(graph)
+
+    def _assert_pad_pool_no_fuse(self, graph, **kwargs):
+        optimized_model = self._optimized(
+            graph,
+            ["fuse_pad_into_pool"],
+            opset_imports=[helper.make_opsetid("", 22)],
+            **kwargs,
+        )
+        self._assert_pad_pool_unchanged(graph, optimized_model)
+
+    def test_fuse_pad_into_avgpool_pad_as_wide_as_kernel_no_fuse(self):
+        self._assert_pad_pool_no_fuse(
+            self._pad_pool_graph("AveragePool", [0, 0, 2, 0, 0, 0], 2, 5, auto_pad="VALID")
+        )
+
+    def test_fuse_pad_into_maxpool_pad_as_wide_as_kernel_no_fuse(self):
+        self._assert_pad_pool_no_fuse(
+            self._pad_pool_graph(
+                "MaxPool", [0, 0, 0, 0, 0, 2], 2, 5, pad_value=-np.inf, auto_pad="VALID"
+            )
+        )
+
+    def test_fuse_pad_into_avgpool_combined_pad_reaches_kernel_no_fuse(self):
+        self._assert_pad_pool_no_fuse(
+            self._pad_pool_graph(
+                "AveragePool", [0, 0, 1, 0, 0, 0], 2, 5, pads=[1, 0], count_include_pad=1
+            )
+        )
+
+    def test_fuse_pad_into_avgpool_ceil_mode_leading_pad_reaches_kernel_no_fuse(self):
+        # Leading-only padding passes the ceil_mode guard; the kernel bound still applies.
+        self._assert_pad_pool_no_fuse(
+            self._pad_pool_graph("AveragePool", [0, 0, 2, 0, 0, 0], 2, 5, ceil_mode=1)
+        )
+
+    def test_fuse_pad_into_avgpool_pad_width_overflow_no_fuse(self):
+        """Structure-only: an INT64_MAX Pad width cannot run, so compare_result=False
+        skips the numerical comparison; this checks only that the graph is unchanged."""
+        big = np.iinfo(np.int64).max
+        self._assert_pad_pool_no_fuse(
+            self._pad_pool_graph(
+                "AveragePool", [0, 0, big, 0, 0, 0], 2, 5, pads=[1, 0], count_include_pad=1
+            ),
+            compare_result=False,
+        )
+
+    def test_fuse_pad_into_avgpool_auto_pad_notset(self):
+        graph = self._pad_pool_graph(
+            "AveragePool", [0, 0, 1, 0, 0, 1], 3, 4, auto_pad="NOTSET"
+        )
+        optimized_model = self._optimized(
+            graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
+        )
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "AveragePool"
+        assert list(pool.input) == ["X"]
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert "auto_pad" not in attrs
+        assert attrs["pads"] == [1, 1]
+        assert attrs["count_include_pad"] == 1
+
+    def test_fuse_pad_into_avgpool_auto_pad_same_no_fuse(self):
+        # k=2, stride 1: the implicit pad totals 1, so SAME_UPPER pads the end and
+        # SAME_LOWER the start. The Pad (1 < k) would fuse under NOTSET or VALID.
+        for auto_pad in ("SAME_UPPER", "SAME_LOWER"):
+            with self.subTest(auto_pad=auto_pad):
+                self._assert_pad_pool_no_fuse(
+                    self._pad_pool_graph(
+                        "AveragePool", [0, 0, 1, 0, 0, 0], 2, 5, auto_pad=auto_pad
+                    )
+                )
+
+    def test_fuse_pad_into_pool_valid_autopad_existing_pads_no_fuse(self):
+        # VALID ignores the pool's own pads; fusing would turn them on.
+        for pool_op, pad_value, attrs in (
+            ("MaxPool", -np.inf, {}),
+            ("AveragePool", None, {"count_include_pad": 1}),
+        ):
+            with self.subTest(pool_op=pool_op):
+                self._assert_pad_pool_no_fuse(
+                    self._pad_pool_graph(
+                        pool_op,
+                        [0, 0, 1, 0, 0, 0],
+                        3,
+                        3,
+                        pad_value=pad_value,
+                        auto_pad="VALID",
+                        pads=[1, 1],
+                        **attrs,
+                    )
+                )
+
+    def test_fuse_pad_into_avgpool_valid_autopad_keeps_values(self):
+        x = np.array([[[2.0, 4.0]]], dtype=np.float32)
+        expected = np.array([[[1.0, 3.0, 2.0]]], dtype=np.float32)
+        for pool_attrs in ({}, {"pads": [0, 0]}):
+            with self.subTest(pool_attrs=pool_attrs):
+                pad = helper.make_node("Pad", ["X", "Pads"], ["P"])
+                avg_pool = helper.make_node(
+                    "AveragePool", ["P"], ["Z"], kernel_shape=[2], auto_pad="VALID", **pool_attrs
+                )
+                graph = helper.make_graph(
+                    [pad, avg_pool],
+                    "test",
+                    [helper.make_tensor_value_info("X", TensorProto.FLOAT, (1, 1, 2))],
+                    [helper.make_tensor_value_info("Z", TensorProto.FLOAT, (1, 1, 3))],
+                    [helper.make_tensor("Pads", TensorProto.INT64, (6,), [0, 0, 1, 0, 0, 1])],
+                )
+                model = helper.make_model(
+                    graph, opset_imports=[helper.make_opsetid("", 22)], ir_version=10
+                )
+                optimized_model = self._optimized(model, ["fuse_pad_into_pool"])
+
+                assert [n.op_type for n in optimized_model.graph.node] == ["AveragePool"]
+                for candidate in (model, optimized_model):
+                    (actual,) = ReferenceEvaluator(candidate).run(None, {"X": x})
+                    np.testing.assert_array_equal(actual, expected)
+
+    def test_fuse_pad_into_maxpool_with_valid_autopad(self):
+        graph = self._pad_pool_graph(
+            "MaxPool", [0, 0, 1, 0, 0, 2], 3, 5, pad_value=-np.inf, auto_pad="VALID"
+        )
+        optimized_model = self._optimized(
+            graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
+        )
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "MaxPool"
+        assert list(pool.input) == ["X"]
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert "auto_pad" not in attrs
+        assert attrs["pads"] == [1, 2]
+
+    def test_fuse_pad_into_avgpool_pad_smaller_than_kernel(self):
+        graph = self._pad_pool_graph("AveragePool", [0, 0, 2, 0, 0, 0], 3, 4, auto_pad="VALID")
+        optimized_model = self._optimized(
+            graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
+        )
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "AveragePool"
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert "auto_pad" not in attrs
+        assert attrs["pads"] == [2, 0]
+        assert attrs["count_include_pad"] == 1
+
+    def test_fuse_pad_into_avgpool_combined_pad_smaller_than_kernel(self):
+        # Both sources are asymmetric: pool pads [1, 0] plus Pad [0, 2] give [1, 2],
+        # with the end side at kernel - 1.
+        graph = self._pad_pool_graph(
+            "AveragePool", [0, 0, 0, 0, 0, 2], 3, 5, pads=[1, 0], count_include_pad=1
+        )
+        optimized_model = self._optimized(
+            graph, ["fuse_pad_into_pool"], opset_imports=[helper.make_opsetid("", 22)]
+        )
+
+        assert len(optimized_model.graph.node) == 1
+        pool = optimized_model.graph.node[0]
+        assert pool.op_type == "AveragePool"
+        assert list(pool.input) == ["X"]
+        attrs = {attr.name: helper.get_attribute_value(attr) for attr in pool.attribute}
+        assert attrs["pads"] == [1, 2]
+        assert attrs["count_include_pad"] == 1
+
     def test_fuse_pad_into_avgpool_pad_feature_no_fuse_opset10(self):
         pad = helper.make_node(
             "Pad", ["X"], ["P"], mode="constant", pads=[0, 1, 0, 0, 0, 0, 0, 0]
