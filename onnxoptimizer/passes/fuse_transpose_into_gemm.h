@@ -30,8 +30,10 @@ struct FuseTransposeIntoGemm final : public PredicateBasedPass {
     for (size_t i : {0, 1}) {
       auto inp = n->inputs()[i];
       auto trans = i == 0 ? ktransA : ktransB;
+      // Gemm operands are matrices, so reversing all axes also means [1, 0].
       if (inp->node()->kind() == kTranspose &&
-          inp->node()->is(kperm) == simple_trans_perm) {
+          (!inp->node()->hasAttribute(kperm) ||
+           inp->node()->is(kperm) == simple_trans_perm)) {
         n->replaceInput(i, inp->node()->input());
         n->i_(trans, n->hasAttribute(trans) ? !n->i(trans) : 1);
         if (inp->uses().size() == 0) {
